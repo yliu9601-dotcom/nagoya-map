@@ -307,6 +307,12 @@ footer{max-width:1920px;margin:0 auto;padding:2px 24px 17px;line-height:1.5;font
 .share-msg[hidden],.plan-note[hidden]{display:none}
 .share-msg input{width:100%;margin-top:6px;font-size:16px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--card);color:var(--ink)}
 .plan-note{margin-top:10px;font-size:12px;line-height:1.6;color:var(--acc);background:color-mix(in srgb,var(--acc) 9%,var(--card));border-radius:9px;padding:8px 11px}
+
+/* smooth zoom: GPU-scaled stage with overscan */
+.stage{position:absolute;inset:0;transform-origin:0 0;will-change:transform}
+.stage #map{position:absolute;inset:auto;left:-50%;top:-50%;width:200%;height:200%}
+.pin .bd{filter:none}
+#map.online #prefs,#map.online #roads,#map.online #local,#map.online .park,#map.online .castle,#map.online .jr,#map.online .jr2,#map.online .rail,#map.online .rail2,#map.online .city,#map.online .pref,#map.online .lake{display:none!important}
 </style>
 </head>
 <body>
@@ -343,7 +349,7 @@ footer{max-width:1920px;margin:0 auto;padding:2px 24px 17px;line-height:1.5;font
 </header>
 <main class="wrap">
   <section class="mapbox" id="box" aria-label="地圖">
-    <svg id="map" role="group" aria-label="日本與名古屋周邊地點地圖"><g id="world"></g></svg>
+    <div class="stage" id="stage"><svg id="map" role="group" aria-label="日本與名古屋周邊地點地圖"><g id="world"></g></svg></div>
     <div class="views" id="views" aria-label="地圖視角">
       <button data-v="japan">日本</button><button data-v="all">全部地點</button><button data-v="city" class="on">名古屋市區</button><button data-v="sakae">榮・大須</button><button data-v="gujo">郡上八幡</button>
     </div>
@@ -575,16 +581,17 @@ function doCluster(){
 let lastK=0,settleT=0,pend=false;
 const PR=$('prefs');function setPrefs(){const o=Math.max(0,Math.min(1,(1.4-k)/.9));PR.style.opacity=o.toFixed(3);PR.style.display=o<=0?'none':''}
 function req(){if(pend)return;pend=true;requestAnimationFrame(()=>{pend=false;quick()})}
+const stage=$('stage');let base=null;
 function quick(){
-  world.setAttribute('transform',`translate(${tx.toFixed(2)},${ty.toFixed(2)}) scale(${k.toFixed(5)})`);
-  scheduleTiles();updateScale();if(k===lastK)return;lastK=k;const s=(1/k).toFixed(5);
-  D.forEach(p=>p.el.setAttribute('transform',`translate(${p.x},${p.y}) scale(${s})`));
-  clusters.forEach(c=>{if(c.el&&c.m.length>1)c.el.setAttribute('transform',`translate(${c.x},${c.y}) scale(${s})`)});
-  setPrefs();
-  svg.classList.add('moving');clearTimeout(settleT);settleT=setTimeout(apply,170);
+  if(!base)base={k,tx,ty};
+  const sc=k/base.k,dx=tx-sc*base.tx,dy=ty-sc*base.ty;
+  // rebase when the cached picture would be too blurry or the overscan runs out
+  if(sc>1.9||sc<.55||-dx/sc< -W*.5||(W-dx)/sc>W*1.5||-dy/sc< -H*.5||(H-dy)/sc>H*1.5){apply();return}
+  stage.style.transform=`translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px) scale(${sc.toFixed(4)})`;
+  clearTimeout(tileTimer);clearTimeout(settleT);settleT=setTimeout(apply,160);
 }
 function apply(){
-  clearTimeout(settleT);svg.classList.remove('moving');lastK=k;
+  clearTimeout(settleT);base=null;stage.style.transform='';lastK=k;
   world.setAttribute('transform',`translate(${tx.toFixed(2)},${ty.toFixed(2)}) scale(${k.toFixed(5)})`);
   const s=(1/k).toFixed(5);
   D.forEach(p=>p.el.setAttribute('transform',`translate(${p.x},${p.y}) scale(${s})`));
@@ -714,7 +721,7 @@ addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;if(e
 
 // pan / pinch / wheel
 const ptr=new Map();let downPin=null,downCl=null,moved=0,last=null;
-const loc=e=>{const r=svg.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+const loc=e=>{const r=box.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
 svg.addEventListener('pointerdown',e=>{
   cancelAnimationFrame(raf);svg.setPointerCapture(e.pointerId);ptr.set(e.pointerId,loc(e));
   if(ptr.size===1){const t=e.target.closest('.pin'),c=e.target.closest('.cl');downPin=t?+t.dataset.id:null;downCl=c?+c.dataset.n:null;moved=0}
@@ -755,9 +762,10 @@ function scheduleTiles(delay=180){clearTimeout(tileTimer);if(baseOn&&!tilesBlock
 function renderTiles(){
   if(!baseOn||!W||!H)return;
   const z=Math.max(2,Math.min(18,Math.round(Math.log2(SIZE*k/256)))),n=2**z,step=SIZE/n;
-  const x0=Math.max(0,Math.floor(((-tx)/k+ORX)/step)),y0=Math.max(0,Math.floor(((-ty)/k+ORY)/step));
-  const x1=Math.min(n-1,Math.floor(((W-tx)/k+ORX)/step)),y1=Math.min(n-1,Math.floor(((H-ty)/k+ORY)/step));
-  if(x1<x0||y1<y0||(x1-x0+1)*(y1-y0+1)>80){clearTiles('目前為示意地圖');return}
+  const x0=Math.max(0,Math.floor(((-W*.5-tx)/k+ORX)/step)),y0=Math.max(0,Math.floor(((-H*.5-ty)/k+ORY)/step));
+  const x1=Math.min(n-1,Math.floor(((W*1.5-tx)/k+ORX)/step)),y1=Math.min(n-1,Math.floor(((H*1.5-ty)/k+ORY)/step));
+  if(k<1){clearTiles('日本全圖');return}
+  if(x1<x0||y1<y0||(x1-x0+1)*(y1-y0+1)>140){clearTiles('目前為示意地圖');return}
   const sig=[z,x0,x1,y0,y1].join('/');
   if(sig===tileSignature)return;
   tileSignature=sig;const epoch=++tileEpoch;
@@ -791,9 +799,9 @@ renderChips();refresh();$('sTotal').textContent=D.length;
 let started=false;
 const ro=new ResizeObserver(()=>{
   const nw=box.clientWidth,nh=box.clientHeight;if(!nw||!nh)return;
-  if(!started){W=nw;H=nh;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);const v=VIEWS.japan();k=v.k;tx=v.tx;ty=v.ty;apply();started=true;
+  if(!started){W=nw;H=nh;svg.setAttribute('viewBox',`${-W/2} ${-H/2} ${W*2} ${H*2}`);const v=VIEWS.japan();k=v.k;tx=v.tx;ty=v.ty;apply();started=true;
     setTimeout(()=>{fly(VIEWS.city(),2000);setTimeout(()=>svg.classList.add('go'),reduce?0:1100)},reduce?0:650);return}
-  const cx=(W/2-tx)/k,cy=(H/2-ty)/k;W=nw;H=nh;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);tx=W/2-cx*k;ty=H/2-cy*k;apply();
+  const cx=(W/2-tx)/k,cy=(H/2-ty)/k;W=nw;H=nh;svg.setAttribute('viewBox',`${-W/2} ${-H/2} ${W*2} ${H*2}`);tx=W/2-cx*k;ty=H/2-cy*k;apply();
 });
 ro.observe(box);
 }
